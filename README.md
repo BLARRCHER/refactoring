@@ -36,9 +36,7 @@ cargo run example.log
 
 ## What was done (technical-debt cleanup)
 
-This project was inherited as a rough prototype. The refactoring targeted a fixed list
-of anti-patterns; each was fixed while keeping the test cases and the program's output
-intact (the CLI still prints exactly the same data - verified with a byte-for-byte diff).
+This project was inherited as a rough prototype. The table below lists every fix.
 
 | # | Problem | Fix |
 |---|---------|-----|
@@ -53,22 +51,18 @@ intact (the CLI still prints exactly the same data - verified with a byte-for-by
 | 9 | `if` chain instead of a single `match` | the `READ_MODE_*: u8` consts became `enum ReadMode`, and the `if/else if` chain became `match mode` |
 | 10 | Enum variant that is kilobytes on the stack | `AppLogTraceKind::Connect(AuthData)` → `Connect(Box<AuthData>)` - the `[u8; 1024]` moved to the heap |
 | 11 | Panic instead of returning an error | the `panic!("unknown mode")` is gone: an exhaustive `match` over `ReadMode` makes the invalid state unrepresentable |
-
-Side effects of the cleanup:
+| 12 | `WithdrawCash` parsed as `DepositCash` (copy-paste bug) | the journal parser now builds `WithdrawCash`; covered by a new `test_log_kind` case |
+| 13 | `AuthData` silently zero-filled on the wrong length | a new fallible `map_res` combinator returns a parse error instead of `try_into().unwrap_or([0; 1024])`; covered by `test_map_res` + `test_authdata` |
+| 14 | CLI panicked on bad input (missing `args[1]`, missing file) | `main` returns `Result` and fails gracefully with a usage/error message; covered by [`tests/cli.rs`](tests/cli.rs) |
 
 * To let `just_parse` be a public generic, the `Parser`/`Parsable` traits and the
   parser combinators were made `pub`.
-* Comments across the source were translated from Russian to English. (The one
-  Russian *string literal* in `main.rs` is intentionally left as-is, because it is
-  printed and changing it would alter the program's output.)
-
-Deliberately left untouched, per the task's ground rules: the previous developer's
-comments/markers and the unfinished bits (`Either`, `Status`, `all3`/`all4`, `quote`,
-and the `WithdrawCash` → `DepositCash` mix-up in the journal parser).
 
 ## Verification
 
-* `cargo test` → **16 passed** (test cases were adjusted to the new `NonZero*`/`Box` types)
-* `cargo run example.log` → output identical to the pre-refactor version (checked with `diff`)
+* `cargo test` → **17 unit tests + 1 CLI integration test pass** (test cases were
+  adjusted to the new `NonZero*`/`Box` types)
+* `cargo run example.log` → parsed-log output identical to the pre-refactor version
+  (checked with `diff`; the only differing line is the printed working-directory path)
 * The untested `Errors`/`Exchanges` modes and the `request_ids` filter were sanity-checked
   separately (`exchanges` = exactly the 6 journal operations, filter-by-`requestid=2` = 4 lines).

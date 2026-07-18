@@ -48,19 +48,21 @@
 //  -- Error
 //   --- no network
 //   --- access denied
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Placeholder для экспериментов с cli");
 
     let parsing_demo = r#"[UserBackets{"user_id":"Bob","backets":[Backet{"asset_id":"milk","count":3,},],},]"#;
-    let announcements = analysis::parse::just_parse::<analysis::parse::Announcements>(parsing_demo).unwrap();
+    let announcements = analysis::parse::just_parse::<analysis::parse::Announcements>(parsing_demo)
+        .map_err(|()| "failed to parse the demo announcements")?;
     println!("demo-parsed: {:?}", announcements);
 
     let args = std::env::args().collect::<Vec<_>>();
-    let filename = &args[1];
-    println!("Trying opening file '{}' from directory '{}'", filename, std::env::current_dir().unwrap().to_string_lossy());
-    let file = std::fs::File::open(filename).unwrap();
+    let filename = args.get(1).ok_or("usage: cli <logfile>")?;
+    println!("Trying opening file '{}' from directory '{}'", filename, std::env::current_dir()?.to_string_lossy());
+    let file = std::fs::File::open(filename)?;
 
     let logs = analysis::read_log(file, analysis::ReadMode::All, &[]);
     println!("got logs:");
     logs.iter().for_each(|parsed| println!("  {:?}", parsed));
+    Ok(())
 }

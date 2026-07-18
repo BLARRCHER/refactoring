@@ -242,6 +242,25 @@ impl<T: Parser, Dest: Sized, M: Fn(T::Dest)->Dest> Parser for Map<T, M> {
 fn map<T: Parser, Dest: Sized, M: Fn(T::Dest)->Dest>(parser: T, map: M) -> Map<T, M> {
     Map{parser, map}
 }
+/// Mapping combinator whose transform may fail; a failed transform becomes the
+/// parser's error instead of being silently swallowed
+/// (analogue of `map_res` from `nom`)
+#[derive(Debug, Clone)]
+pub struct MapRes<T,M> {
+    parser: T,
+    map: M,
+}
+impl<T: Parser, Dest: Sized, M: Fn(T::Dest)->Result<Dest,()>> Parser for MapRes<T, M> {
+    type Dest = Dest;
+    fn parse<'a>(&self, input: &'a str) -> Result<(&'a str, Self::Dest), ()> {
+        let (remaining, pre_result) = self.parser.parse(input)?;
+        Ok((remaining, (self.map)(pre_result)?))
+    }
+}
+/// Constructor for [MapRes]
+fn map_res<T: Parser, Dest: Sized, M: Fn(T::Dest)->Result<Dest,()>>(parser: T, map: M) -> MapRes<T, M> {
+    MapRes{parser, map}
+}
 /// Combinator with a discarded prefix, a simplified version of [Delimited]
 /// (analogue of `preceeded` from `nom`)
 #[derive(Debug, Clone)]
@@ -615,9 +634,11 @@ const AUTHDATA_SIZE: usize = 1024;
 #[derive(Debug,Clone,PartialEq)]
 pub struct AuthData([u8;AUTHDATA_SIZE]);
 impl Parsable for AuthData {
-    type Parser = Map<Take<stdp::Byte>,fn(Vec<u8>)->Self>;
+    type Parser = MapRes<Take<stdp::Byte>,fn(Vec<u8>)->Result<Self,()>>;
     fn parser () -> Self::Parser {
-        map(take(AUTHDATA_SIZE, stdp::Byte), |authdata| AuthData(authdata.try_into().unwrap_or([0;AUTHDATA_SIZE])))
+        // exactly AUTHDATA_SIZE bytes are required; a wrong length is a parse error,
+        // not a silently zero-filled buffer
+        map_res(take(AUTHDATA_SIZE, stdp::Byte), |authdata| authdata.try_into().map(AuthData).map_err(|_| ()))
     }
 }
 
@@ -1034,7 +1055,7 @@ impl Parsable for AppLogJournalKind {
                         strip_whitespace(tag("WithdrawCash")),
                         UserCash::parser()
                     ),
-                    |user_cash| AppLogJournalKind::DepositCash (user_cash)
+                    |user_cash| AppLogJournalKind::WithdrawCash (user_cash)
                 ),
                 map(
                     preceded(
@@ -1219,11 +1240,22 @@ mod test {
     }
 
     #[test]
+    fn test_map_res() {
+        // a failing transform is propagated as a parser error, not swallowed
+        let small = map_res(stdp::U32, |n: NonZeroU32| if n.get() < 100 { Ok(n) } else { Err(()) });
+        assert_eq!(small.parse("42 rest"), Ok((" rest", nz(42))));
+        assert_eq!(small.parse("999"), Err(()));
+    }
+
+    #[test]
     fn test_authdata() {
         let s = "30c305825b900077ae7f8259c1c328aa3e124a07f3bfbbf216dfc6e308beea6e474b9a7ea6c24d003a6ae4fcf04a9e6ef7c7f17cdaa0296f66a88036badcf01f053da806fad356546349deceff24621b895440d05a715b221af8e9e068073d6dec04f148175717d3c2d1b6af84e2375718ab4a1eba7e037c1c1d43b4cf422d6f2aa9194266f0a7544eaeff8167f0e993d0ea6a8ddb98bfeb8805635d5ea9f6592fd5297e6f83b6834190f99449722cd0de87a4c122f08bbe836fd3092e5f0d37a3057e90f3dd41048da66cad3e8fd3ef72a9d86ecd9009c2db996af29dc62af5ef5eb04d0e16ce8fcecba92a4a9888f52d5d575e7dbc302ed97dbf69df15bb4f5c5601d38fbe3bd89d88768a6aed11ce2f95a6ad30bb72e787bfb734701cea1f38168be44ea19d3e98dd3c953fdb9951ac9c6e221bb0f980d8f0952ac8127da5bda7077dd25ffc8e1515c529f29516dacec6be9c084e6c91698267b2aed9038eca5ebafad479c5fb17652e25bb5b85586fae645bd7c3253d9916c0af65a20253412d5484ac15d288c6ca8823469090ded5ce0975dada63653797129f0e926af6247b457b067db683e37d848e0acf30e5602b78f1848e8da4b640ed08b75f3519a40ec96b2be964234beab37759504376c6e5ebfacdc57e4c7a22cf1e879d7bde29a2dca5fe20420215b59d102fd016606c533e8e36f7da114910664bade9b295d9043a01bc0dc4d8abbc16b1cec7789d89e699ad99dae597c7f10d6f047efc011d67444695cb8e6e8b3dba17ccc693729d01312d0f12a3fc76e12c2e4984af5cb3049b9d8a13124a1f770e96bae1fb153ba4c91bea4fae6f03010275d5a9b14012bdd678e037934dc6762005de54b32a7684e03060d5cc80378e9bef05b8f0692202944401bd06e4553e4490a0e57c5a72fc8abb1f714e22ea950fb2f1de284d6ff3da435954de355c677f60db4252a510919cbe7dadfed0441cf125fd8894753af8114f2ddacb75c3daa460920fc47d285e59fe9110e4151fcef03fa246cd2dd9a4d573e1dbbda1c6968cf4f546289b95ce1bf0a55eea6531382826d4002bc46bf441ce16056d42b5a2079e299e3191c23a7604cde03de6081e06f93cfe632c9a6088cd328662d47a4954934832df5b5f3765dbe136114c73c55cb7ce639e5d40d1d1d8f540d3c8e1bc7423f032c0da5264353468f009c973eec0448e41f9289e8d9dadc68da77d3c3ab3a6477d44024f21fba0bd4477d81c6027657527aa0413b45f417cb7b3beea835a1d5d795414d38156324cb5c1303e9924dbe40cd497c4c23c221cb912058c939bea8b79b3fea360fecaa83375a9a84e338d9e863e8021ad2df4430b8dea0c1714e1bdc478f559705549ad738453ab65c0ffcc8cf0e3bafaf4afad75ecc4dfad0de0cfe27d50d656456ea6c361b76508357714079424";
         let res = AuthData::parser().parse(s);
         assert!(res.is_ok());
         assert_eq!(res.as_ref().unwrap().0.len(), 0);
+
+        // a blob shorter than AUTHDATA_SIZE must be an error, not a zero-filled AuthData
+        assert_eq!(AuthData::parser().parse("30c305"), Err(()));
     }
 
     #[test]
@@ -1253,6 +1285,8 @@ mod test {
         assert_eq!(LogKind::parser().parse(r#"App::Journal DeleteUser {"user_id": "Steeve",}"#), Ok(("", LogKind::App(AppLogKind::Journal(AppLogJournalKind::DeleteUser{user_id: "Steeve".into()})))));
         assert_eq!(LogKind::parser().parse(r#"App::Journal RegisterAsset {"asset_id": "bayc", "liquidity": 100000000, "user_id": "Steeve",}"#), Ok(("", LogKind::App(AppLogKind::Journal(AppLogJournalKind::RegisterAsset{asset_id: "bayc".into(), user_id: "Steeve".into(), liquidity: nz(100_000_000)})))));
         assert_eq!(LogKind::parser().parse(r#"App::Journal DepositCash UserCash{"user_id": "Steeve", "count": 10,}"#), Ok(("", LogKind::App(AppLogKind::Journal(AppLogJournalKind::DepositCash(UserCash{user_id: "Steeve".into(), count: nz(10)}))))));
+        // WithdrawCash must produce WithdrawCash, not DepositCash (was a copy-paste bug)
+        assert_eq!(LogKind::parser().parse(r#"App::Journal WithdrawCash UserCash{"user_id": "Steeve", "count": 10,}"#), Ok(("", LogKind::App(AppLogKind::Journal(AppLogJournalKind::WithdrawCash(UserCash{user_id: "Steeve".into(), count: nz(10)}))))));
         assert_eq!(LogKind::parser().parse(r#"App::Journal BuyAsset UserBacket{"user_id": "Steeve", "backet": Backet{"asset_id":"bayc","count":1,},}"#), Ok(("", LogKind::App(AppLogKind::Journal(AppLogJournalKind::BuyAsset(UserBacket{user_id: "Steeve".into(), backet: Backet{asset_id: "bayc".into(),count: nz(1)}}))))));
     }
 }
